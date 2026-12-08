@@ -2560,16 +2560,30 @@ class TestTaskService(unittest.TestCase):
         "MPT_RUN_INTEGRATION_TESTS not set",
     )
     def test_task_local_materials(self):
+        """Local materials must be addressed by name inside local_videos.
+
+        `preprocess_video()` resolves every entry against the local_videos
+        directory, so an absolute path from test/resources is rejected as an
+        escape attempt and the task fails before rendering anything. Copy the
+        fixtures into that directory and pass the bare filenames instead.
+        """
         task_id = "00000000-0000-0000-0000-000000000000"
-        video_materials = []
+        local_videos_dir = utils.storage_dir("local_videos", create=True)
+        copied_material_paths = []
+        pre_existing_entries = set(os.listdir(local_videos_dir))
         for i in range(1, 4):
-            video_materials.append(
-                MaterialInfo(
-                    provider="local",
-                    url=os.path.join(resources_dir, f"{i}.png"),
-                    duration=0,
-                )
-            )
+            source_path = os.path.join(resources_dir, f"{i}.png")
+            if not os.path.exists(source_path):
+                self.fail(f"test image not found: {source_path}")
+            material_name = f"test-task-local-{i}.png"
+            destination_path = os.path.join(local_videos_dir, material_name)
+            shutil.copy2(source_path, destination_path)
+            copied_material_paths.append(destination_path)
+
+        video_materials = [
+            MaterialInfo(provider="local", url=os.path.basename(path), duration=0)
+            for path in copied_material_paths
+        ]
 
         params = VideoParams(
             video_subject="金钱的作用",
@@ -2601,8 +2615,20 @@ class TestTaskService(unittest.TestCase):
             n_threads=2,
             paragraph_number=1,
         )
-        result = tm.start(task_id=task_id, params=params)
-        self.assertTrue(result.get("videos"))
+        try:
+            result = tm.start(task_id=task_id, params=params)
+            self.assertTrue(result.get("videos"))
+        finally:
+            # 素材目录是全局共享的，测试结束后要清掉复制进去的图片，以及
+            # preprocess_video 为它们生成的中间 mp4（文件名是图片内容摘要，
+            # 不能按原文件名匹配，只能对比目录快照），避免污染本机后续任务。
+            for entry in os.listdir(local_videos_dir):
+                if entry in pre_existing_entries:
+                    continue
+                new_path = os.path.join(local_videos_dir, entry)
+                if os.path.isfile(new_path):
+                    os.remove(new_path)
+            shutil.rmtree(utils.task_dir(task_id), ignore_errors=True)
 
 
 if __name__ == "__main__":
